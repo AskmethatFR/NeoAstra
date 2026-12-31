@@ -542,6 +542,66 @@ void test_media_capture_is_available_to_the_view(neoastra_app_t* app) {
     neoastra_environment_release(environment);
 }
 
+// Whether WebKit draws the pages of these settings near 60 fps instead of at the rate of the display.
+bool draws_near_60_fps(WebKitSettings* settings) {
+    auto* features = webkit_settings_get_all_features();
+    WebKitFeature* found = nullptr;
+    for (gsize index = 0; index < webkit_feature_list_get_length(features); ++index) {
+        auto* feature = webkit_feature_list_get(features, index);
+        if (std::strcmp(webkit_feature_get_identifier(feature), "PreferPageRenderingUpdatesNear60FPS") == 0) found = feature;
+    }
+    assert(found != nullptr);
+    const bool enabled = webkit_settings_get_feature_enabled(settings, found);
+    webkit_feature_list_unref(features);
+    return enabled;
+}
+
+// The popup that the page of a view opens, created while WebKitGTK waits for it, as a host has to.
+struct popup_request {
+    neoastra_environment_t* environment{};
+    neoastra_window_t* window{};
+    completion popup;
+};
+
+void NEOASTRA_CALL create_popup(void* context, const neoastra_event_t* event) {
+    auto* request = static_cast<popup_request*>(context);
+    if (event->header.type != NEOASTRA_EVENT_NEW_WINDOW_REQUESTED) return;
+    neoastra_view_options_t options{};
+    options.size = sizeof(options);
+    options.version = 1;
+    options.window = request->window;
+    options.fill_parent = 1;
+    options.popup_request = event->decision;
+    assert(neoastra_environment_create_view_async(request->environment, &options, view_created, &request->popup, nullptr, nullptr) == NEOASTRA_OK);
+}
+
+std::string evaluate(neoastra_view_t* view, const std::string& script);
+
+// A view, and the popup that it opens with settings of its own, draw at the rate of the display.
+void test_views_draw_at_the_rate_of_the_display(neoastra_app_t* app) {
+    auto* environment = create_environment(app, "", true);
+    auto* window = create_window(app);
+    auto* view = create_view(environment, window);
+    auto* settings = webkit_web_view_get_settings(web_view(view));
+    assert(!draws_near_60_fps(settings));
+
+    popup_request request{environment, window, {}};
+    assert(neoastra_view_set_event_callback(view, create_popup, &request) == NEOASTRA_OK);
+    evaluate(view, "window.open('about:blank');0");
+    wait_for(request.popup);
+    assert(request.popup.result == NEOASTRA_OK && request.popup.value != nullptr);
+    auto* popup = static_cast<neoastra_view_t*>(request.popup.value);
+    auto* popup_settings = webkit_web_view_get_settings(web_view(popup));
+    assert(popup_settings != settings);
+    assert(!draws_near_60_fps(popup_settings));
+
+    assert(neoastra_view_set_event_callback(view, nullptr, nullptr) == NEOASTRA_OK);
+    neoastra_view_release(popup);
+    neoastra_view_release(view);
+    neoastra_window_release(window);
+    neoastra_environment_release(environment);
+}
+
 // What a view asked its host about capture, as the kind and the origin of each request, and what the test answers for
 // each device.
 struct capture_events {
@@ -1629,6 +1689,7 @@ int main() {
     test_history_navigation_setting_reaches_the_view(app);
     test_an_address_allowed_in_a_subframe_does_not_load_in_the_main_frame(app);
     test_peer_connections_setting_reaches_the_view(app);
+    test_views_draw_at_the_rate_of_the_display(app);
     test_user_data_roots(app, base);
 
     assert(neoastra_app_detach(app, nullptr) == NEOASTRA_OK);

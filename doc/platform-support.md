@@ -95,6 +95,10 @@ and the [mobile samples](../samples/mobile/readme.md).
   `WEBKIT_DISABLE_DMABUF_RENDERER=0` to turn that off. The applications that open an address from a page do not
   get the variable that NeoAstra set, but the processes that the application or NeoAstra's desktop services
   start do.
+- Pages are drawn at the display's refresh rate, not near 60 fps: NeoAstra turns off the WebKit feature
+  `PreferPageRenderingUpdatesNear60FPS` of every view and popup, where WebKitGTK has it. With it on, a display
+  faster than 60 Hz gets an uneven rate, and in power-saver mode a page can stop painting for good while it
+  scrolls.
 
 ### iOS (preview)
 
