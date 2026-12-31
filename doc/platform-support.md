@@ -89,12 +89,6 @@ and the [mobile samples](../samples/mobile/readme.md).
   `GSK_RENDERER=vulkan` in its environment (the shell, the `.desktop` file) to keep Vulkan. The applications
   that open an address from a page do not get the variable, but the processes that the application or
   NeoAstra's desktop services start do.
-- On KDE Plasma Wayland (`XDG_CURRENT_DESKTOP` names `KDE`) with WebKitGTK 2.54, a window can stop painting
-  while its page runs: clicks are received but nothing changes until the window is resized. There NeoAstra sets
-  `WEBKIT_DISABLE_DMABUF_RENDERER=1` when it starts, if the variable is not set. Start the application with
-  `WEBKIT_DISABLE_DMABUF_RENDERER=0` to turn that off. The applications that open an address from a page do not
-  get the variable that NeoAstra set, but the processes that the application or NeoAstra's desktop services
-  start do.
 - Pages are drawn at the display's refresh rate, not near 60 fps: NeoAstra turns off the WebKit feature
   `PreferPageRenderingUpdatesNear60FPS` of every view and popup, where WebKitGTK has it. With it on, a display
   faster than 60 Hz gets an uneven rate, and in power-saver mode a page can stop painting for good while it
