@@ -851,24 +851,17 @@ void clear_finished(GObject* object,GAsyncResult* result,void* data){std::unique
 }
 
 namespace {
-// Whether GSK_RENDERER and WEBKIT_DISABLE_DMABUF_RENDERER are the ones NeoAstra chose, which the applications it opens
-// addresses with do not get.
+// Whether GSK_RENDERER is the one NeoAstra chose, which the applications it opens addresses with do not get.
 std::atomic<bool> gsk_renderer_set{};
-std::atomic<bool> webkit_dmabuf_disabled{};
-// GTK reads GSK_RENDERER when it creates the renderer of a window, and WebKitGTK its variable for the first web view, so
-// the display GTK has opened can decide both. g_setenv is not safe while another thread reads the environment, as threads
-// of .NET and of GLib already can, and glibc before 2.41 can free the array that such a thread reads: each variable is
-// set at most once, before the first window.
+// GTK reads GSK_RENDERER when it creates the renderer of a window, so the display it has opened can decide it. g_setenv
+// is not safe while another thread reads the environment, as threads of .NET and of GLib already can, and glibc before
+// 2.41 can free the array that such a thread reads: the variable is set at most once, before the first window.
 void choose_renderer(bool gtk_initialized_before) noexcept {
     auto* display=gdk_display_get_default();
     // Of the Wayland backend of GDK, which GTK may be built without.
     const auto wayland=g_type_from_name("GdkWaylandDisplay");
-    const bool on_wayland=display&&wayland&&G_TYPE_CHECK_INSTANCE_TYPE(display,wayland);
-    const neo_gtk_renderer_facts facts{g_getenv("GSK_RENDERER"),gtk_get_minor_version(),gtk_initialized_before,on_wayland,neo_nvidia_driver_loaded()};
+    const neo_gtk_renderer_facts facts{g_getenv("GSK_RENDERER"),gtk_get_minor_version(),gtk_initialized_before,display&&wayland&&G_TYPE_CHECK_INSTANCE_TYPE(display,wayland),neo_nvidia_driver_loaded()};
     if(const auto* renderer=neo_gtk_renderer_override(facts)){g_setenv("GSK_RENDERER",renderer,TRUE);gsk_renderer_set=true;}
-    // Read after the variable above is set, which can free a value read before.
-    const neo_webkit_dmabuf_facts dmabuf{g_getenv("WEBKIT_DISABLE_DMABUF_RENDERER"),on_wayland,g_getenv("XDG_CURRENT_DESKTOP"),webkit_get_major_version(),webkit_get_minor_version()};
-    if(neo_webkit_disable_dmabuf(dmabuf)){g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER","1",TRUE);webkit_dmabuf_disabled=true;}
 }
 void unwatch_monitors(gtk_app* state,neoastra_app_t* app) noexcept {for(auto* monitor:state->watched){g_signal_handlers_disconnect_by_data(monitor,app);g_object_unref(monitor);}state->watched.clear();}
 void watch_monitors(neoastra_app_t* app) noexcept;
@@ -1111,11 +1104,19 @@ gboolean devtools_key_pressed(GtkEventControllerKey* controller,guint keyval,gui
     if(!webkit_settings_get_enable_developer_extras(webkit_web_view_get_settings(web_view)))return FALSE;
     webkit_web_inspector_show(webkit_web_view_get_inspector(web_view));return TRUE;
 }
+// WebKit draws pages near 60 fps unless this feature is off, which on a faster display is uneven and can stop a page from
+// painting for good in power-saver mode: https://github.com/CodeAlta/CodeAlta/issues/706
+void draw_at_the_display_rate(WebKitSettings* settings) {
+    auto* features=webkit_settings_get_all_features();
+    for(gsize index=0;index<webkit_feature_list_get_length(features);++index){auto* feature=webkit_feature_list_get(features,index);if(g_strcmp0(webkit_feature_get_identifier(feature),"PreferPageRenderingUpdatesNear60FPS")==0)webkit_settings_set_feature_enabled(settings,feature,FALSE);}
+    webkit_feature_list_unref(features);
+}
 }
 bool neo_platform_view_create_async(neoastra_view_t* view,const neoastra_view_options_t* options,neo_platform_created_callback_t callback,void* context,neoastra_error_t** error) noexcept {if(view->bridge_policy==NEOASTRA_BRIDGE_TRUSTED_ORIGINS){neo_fail(error,NEOASTRA_ERROR_NOT_SUPPORTED,"WebKitGTK 6.0 does not expose trustworthy web-message sender origins",0,"webkitgtk");return false;}auto* environment=static_cast<gtk_environment*>(view->environment->platform);auto* profile=view->profile?static_cast<gtk_profile*>(view->profile->platform):nullptr;auto* web_context=environment?environment->context:nullptr;auto* session=profile?profile->session:environment?environment->session:nullptr;auto* parent=view_parent(view);if(!web_context||!session||!parent){neo_fail(error,NEOASTRA_ERROR_INVALID_STATE,"WebKitGTK context, network session, or parent is unavailable");return false;}auto* state=new(std::nothrow) gtk_view;if(!state)return false;state->content=webkit_user_content_manager_new();if(!state->content){delete state;neo_fail(error,NEOASTRA_ERROR_NATIVE_FAILURE,"WebKitGTK could not allocate its user-content manager",0,"webkitgtk");return false;}if(view->bridge_policy!=NEOASTRA_BRIDGE_DISABLED){state->bridge_relay=webkit_user_script_new_for_world(bridge_relay_source,WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,bridge_world,nullptr,nullptr);if(!state->bridge_relay||!webkit_user_content_manager_register_script_message_handler(state->content,"_neoastra_transport_v1",bridge_world)){if(state->bridge_relay)webkit_user_script_unref(state->bridge_relay);g_object_unref(state->content);delete state;neo_fail(error,NEOASTRA_ERROR_NATIVE_FAILURE,"WebKitGTK could not register the private transport handler",0,"webkitgtk");return false;}webkit_user_content_manager_add_script(state->content,state->bridge_relay);}WebKitWebView* related{};if(options->popup_request&&options->popup_request->owner){auto* opener=static_cast<gtk_view*>(options->popup_request->owner->platform);if(opener&&opener->widget)related=WEBKIT_WEB_VIEW(opener->widget);}state->widget=related?GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,"related-view",related,"user-content-manager",state->content,nullptr)):GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW,"web-context",web_context,"network-session",session,"user-content-manager",state->content,nullptr));view->platform=state;
     // WebKitGTK before 2.46 gives a page no microphone or camera to ask for unless the setting is on. A page asks as it does in
     // the other backends whatever the version, and its request is refused unless the host allows it.
     webkit_settings_set_enable_media_stream(webkit_web_view_get_settings(WEBKIT_WEB_VIEW(state->widget)),TRUE);
+    draw_at_the_display_rate(webkit_web_view_get_settings(WEBKIT_WEB_VIEW(state->widget)));
     // A related view has settings of its own, which start from the defaults of WebKitGTK: a popup starts with the peer
     // connections of its opener instead, so that a view that has them turned off does not get them back in a popup.
     if(related)webkit_settings_set_enable_webrtc(webkit_web_view_get_settings(WEBKIT_WEB_VIEW(state->widget)),webkit_settings_get_enable_webrtc(webkit_web_view_get_settings(related)));
@@ -1327,7 +1328,7 @@ neoastra_result_t neo_platform_view_set_setting(neoastra_view_t* view,neoastra_v
         default:return NEOASTRA_ERROR_INVALID_ARGUMENT;
     }
 }
-bool neo_platform_open_external(const std::string& uri,int64_t* native_code) noexcept {GError* error{};auto* context=neo_external_launch_context(gsk_renderer_set,webkit_dmabuf_disabled);const bool opened=g_app_info_launch_default_for_uri(uri.c_str(),context,&error);if(context)g_object_unref(context);if(error){*native_code=error->code;g_error_free(error);}return opened;}
+bool neo_platform_open_external(const std::string& uri,int64_t* native_code) noexcept {GError* error{};auto* context=neo_external_launch_context(gsk_renderer_set);const bool opened=g_app_info_launch_default_for_uri(uri.c_str(),context,&error);if(context)g_object_unref(context);if(error){*native_code=error->code;g_error_free(error);}return opened;}
 // GTK 4 has no public way to hand a widget a synthesized pointer event.
 neoastra_result_t neo_platform_view_move_pointer(neoastra_view_t* view,double,double) noexcept {auto* state=static_cast<gtk_view*>(view->platform);return !state||!state->widget?NEOASTRA_ERROR_NOT_INITIALIZED:NEOASTRA_ERROR_NOT_SUPPORTED;}
 neoastra_result_t neo_platform_view_open_devtools(neoastra_view_t* view) noexcept {
